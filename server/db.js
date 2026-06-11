@@ -23,6 +23,7 @@ async function loadDb() {
         favorites: data.favorites || [],
         settings: data.settings || getDefaultSettings(),
         users: data.users || [],
+        refreshTokens: data.refreshTokens || [],
         nextId: data.nextId || 1
       };
     } catch (error) {
@@ -34,6 +35,7 @@ async function loadDb() {
           favorites: [],
           settings: getDefaultSettings(),
           users: [],
+          refreshTokens: [],
           nextId: 1
         };
       }
@@ -83,7 +85,13 @@ function getDefaultSettings() {
     // Upscaling settings
     upscaleEnabled: false,
     upscaleMethod: 'hardware',    // hardware | software
-    upscaleTarget: '1080p'        // 1080p | 4k | 720p
+    upscaleTarget: '1080p',       // 1080p | 4k | 720p
+    // TV Mode
+    tvMode: false,
+    // Per-content-type playback mode: 'auto' | 'direct' | 'transcode' | 'remux'
+    playbackModeLive: 'auto',
+    playbackModeMovies: 'auto',
+    playbackModeSeries: 'auto'
   };
 }
 
@@ -465,4 +473,63 @@ const users = {
   }
 };
 
-module.exports = { loadDb, saveDb, sources, hiddenItems, favorites, settings, users, getDefaultSettings, getUserAgent, USER_AGENT_PRESETS };
+// Refresh token operations
+const refreshTokens = {
+  async create(userId, tokenHash, deviceInfo = {}) {
+    const db = await loadDb();
+    if (!db.refreshTokens) db.refreshTokens = [];
+    const entry = {
+      id: db.nextId++,
+      userId: parseInt(userId),
+      tokenHash,
+      deviceName: deviceInfo.deviceName || 'Unknown Device',
+      deviceType: deviceInfo.deviceType || 'browser',
+      ipAddress: deviceInfo.ipAddress || null,
+      createdAt: new Date().toISOString(),
+      lastUsedAt: new Date().toISOString()
+    };
+    db.refreshTokens.push(entry);
+    await saveDb(db);
+    return entry;
+  },
+
+  async findByHash(tokenHash) {
+    const db = await loadDb();
+    return (db.refreshTokens || []).find(t => t.tokenHash === tokenHash);
+  },
+
+  async touchLastUsed(id) {
+    const db = await loadDb();
+    const token = (db.refreshTokens || []).find(t => t.id === parseInt(id));
+    if (token) {
+      token.lastUsedAt = new Date().toISOString();
+      await saveDb(db);
+    }
+  },
+
+  async getByUserId(userId) {
+    const db = await loadDb();
+    return (db.refreshTokens || []).filter(t => t.userId === parseInt(userId));
+  },
+
+  async delete(id) {
+    const db = await loadDb();
+    db.refreshTokens = (db.refreshTokens || []).filter(t => t.id !== parseInt(id));
+    await saveDb(db);
+  },
+
+  async deleteByUserId(userId) {
+    const db = await loadDb();
+    db.refreshTokens = (db.refreshTokens || []).filter(t => t.userId !== parseInt(userId));
+    await saveDb(db);
+  },
+
+  async deleteExpired(maxAgeDays = 30) {
+    const db = await loadDb();
+    const cutoff = new Date(Date.now() - maxAgeDays * 24 * 60 * 60 * 1000).toISOString();
+    db.refreshTokens = (db.refreshTokens || []).filter(t => t.createdAt > cutoff);
+    await saveDb(db);
+  }
+};
+
+module.exports = { loadDb, saveDb, sources, hiddenItems, favorites, settings, users, refreshTokens, getDefaultSettings, getUserAgent, USER_AGENT_PRESETS };

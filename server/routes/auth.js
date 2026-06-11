@@ -3,6 +3,17 @@ const router = express.Router();
 const db = require('../db');
 const auth = require('../auth');
 
+function getDeviceInfo(req) {
+    const ua = req.headers['user-agent'] || '';
+    const isTv = /SmartTV|SMART-TV|HbbTV|Tizen|WebOS|BRAVIA|Vizio|Roku|FireTV|Fire TV/i.test(ua);
+    const isMobile = /Mobi|Android|iPhone|iPad/i.test(ua);
+    return {
+        deviceName: req.headers['x-device-name'] || (isTv ? 'Smart TV' : isMobile ? 'Mobile' : 'Browser'),
+        deviceType: isTv ? 'tv' : isMobile ? 'mobile' : 'browser',
+        ipAddress: req.ip || req.connection.remoteAddress
+    };
+}
+
 // Configure Passport strategies
 auth.configureLocalStrategy(
     async (username) => await db.users.getByUsername(username),
@@ -37,12 +48,13 @@ router.get('/oidc/login', auth.passport.authenticate('openidconnect'));
  */
 router.get('/oidc/callback',
     auth.passport.authenticate('openidconnect', { session: false, failureRedirect: '/login.html?error=SSO+Failed' }),
-    (req, res) => {
-        // Successful authentication
+    async (req, res) => {
         const token = auth.generateToken(req.user);
-
-        // Redirect to hompage with token
-        res.redirect(`/?token=${token}`);
+        const rawRefreshToken = auth.generateRefreshToken();
+        const tokenHash = auth.hashRefreshToken(rawRefreshToken);
+        const deviceInfo = getDeviceInfo(req);
+        await db.refreshTokens.create(req.user.id, tokenHash, deviceInfo);
+        res.redirect(`/?token=${token}&refreshToken=${rawRefreshToken}`);
     }
 );
 
@@ -110,7 +122,7 @@ router.post('/setup', async (req, res) => {
  * POST /api/auth/login
  */
 router.post('/login', (req, res, next) => {
-    auth.passport.authenticate('local', { session: false }, (err, user, info) => {
+    auth.passport.authenticate('local', { session: false }, async (err, user, info) => {
         if (err) {
             console.error('Login error:', err);
             return res.status(500).json({ error: 'Server error' });
@@ -120,11 +132,21 @@ router.post('/login', (req, res, next) => {
             return res.status(401).json({ error: info?.message || 'Invalid credentials' });
         }
 
-        // Generate JWT token
         const token = auth.generateToken(user);
+
+        let refreshToken = null;
+        const { rememberMe } = req.body;
+        if (rememberMe) {
+            const rawRefreshToken = auth.generateRefreshToken();
+            const tokenHash = auth.hashRefreshToken(rawRefreshToken);
+            const deviceInfo = getDeviceInfo(req);
+            await db.refreshTokens.create(user.id, tokenHash, deviceInfo);
+            refreshToken = rawRefreshToken;
+        }
 
         res.json({
             token,
+            refreshToken,
             user: {
                 id: user.id,
                 username: user.username,
@@ -135,13 +157,104 @@ router.post('/login', (req, res, next) => {
 });
 
 /**
+ * Refresh access token
+ * POST /api/auth/refresh
+ * Body: { refreshToken: string }
+ */
+router.post('/refresh', async (req, res) => {
+    const { refreshToken } = req.body;
+    if (!refreshToken) {
+        return res.status(400).json({ error: 'refreshToken required' });
+    }
+
+    try {
+        const tokenHash = auth.hashRefreshToken(refreshToken);
+        const record = await db.refreshTokens.findByHash(tokenHash);
+
+        if (!record) {
+            return res.status(401).json({ error: 'Invalid or expired refresh token' });
+        }
+
+        // Enforce max age
+        const ageMs = Date.now() - new Date(record.createdAt).getTime();
+        if (ageMs > auth.REFRESH_TOKEN_EXPIRY_DAYS * 24 * 60 * 60 * 1000) {
+            await db.refreshTokens.delete(record.id);
+            return res.status(401).json({ error: 'Refresh token expired' });
+        }
+
+        const user = await db.users.getById(record.userId);
+        if (!user) {
+            await db.refreshTokens.delete(record.id);
+            return res.status(401).json({ error: 'User not found' });
+        }
+
+        await db.refreshTokens.touchLastUsed(record.id);
+
+        const newToken = auth.generateToken(user);
+        res.json({ token: newToken });
+    } catch (err) {
+        console.error('Error in /refresh:', err);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+/**
  * Logout (client-side handles token removal)
  * POST /api/auth/logout
+ * Body: { refreshToken?: string }
  */
-router.post('/logout', (req, res) => {
-    // With JWT, logout is handled client-side by removing the token
-    // This endpoint exists for consistency and future server-side token blacklisting
+router.post('/logout', async (req, res) => {
+    const { refreshToken } = req.body || {};
+    if (refreshToken) {
+        try {
+            const tokenHash = auth.hashRefreshToken(refreshToken);
+            const record = await db.refreshTokens.findByHash(tokenHash);
+            if (record) await db.refreshTokens.delete(record.id);
+        } catch (err) {
+            console.error('Error revoking refresh token on logout:', err);
+        }
+    }
     res.json({ success: true, message: 'Logged out successfully' });
+});
+
+/**
+ * List connected devices for current user
+ * GET /api/auth/devices
+ */
+router.get('/devices', auth.requireAuth, async (req, res) => {
+    try {
+        const tokens = await db.refreshTokens.getByUserId(req.user.id);
+        res.json(tokens.map(t => ({
+            id: t.id,
+            deviceName: t.deviceName,
+            deviceType: t.deviceType,
+            ipAddress: t.ipAddress,
+            createdAt: t.createdAt,
+            lastUsedAt: t.lastUsedAt
+        })));
+    } catch (err) {
+        console.error('Error fetching devices:', err);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+/**
+ * Revoke a device session
+ * DELETE /api/auth/devices/:id
+ */
+router.delete('/devices/:id', auth.requireAuth, async (req, res) => {
+    try {
+        const record = (await db.refreshTokens.getByUserId(req.user.id))
+            .find(t => t.id === parseInt(req.params.id));
+        if (!record) {
+            return res.status(404).json({ error: 'Device not found' });
+        }
+        await db.refreshTokens.delete(record.id);
+        res.json({ success: true });
+    } catch (err) {
+        console.error('Error revoking device:', err);
+        res.status(500).json({ error: 'Server error' });
+    }
 });
 
 /**

@@ -212,7 +212,9 @@ class TranscodeSession extends EventEmitter {
 
         // Map streams
         args.push('-map', '0:v:0');
-        args.push('-map', '0:a:0?');
+        const audioIndex = (typeof this.options.audioTrackIndex === 'number' && this.options.audioTrackIndex >= 0)
+            ? this.options.audioTrackIndex : 0;
+        args.push('-map', `0:a:${audioIndex}?`);
 
         // Add video encoder and filters based on selected encoder OR copy
         if (videoMode === 'copy') {

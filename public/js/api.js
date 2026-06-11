@@ -3,10 +3,46 @@
  */
 
 const API = {
+    _refreshing: null,
+
+    /**
+     * Try to get a new access token using the stored refresh token.
+     * Returns true on success, false if no refresh token or refresh failed.
+     */
+    async tryRefresh() {
+        const refreshToken = localStorage.getItem('refreshToken');
+        if (!refreshToken) return false;
+        if (this._refreshing) return this._refreshing;
+
+        this._refreshing = (async () => {
+            try {
+                const res = await fetch('/api/auth/refresh', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ refreshToken })
+                });
+                if (!res.ok) {
+                    localStorage.removeItem('refreshToken');
+                    localStorage.removeItem('authToken');
+                    return false;
+                }
+                const data = await res.json();
+                localStorage.setItem('authToken', data.token);
+                return true;
+            } catch {
+                return false;
+            } finally {
+                this._refreshing = null;
+            }
+        })();
+
+        return this._refreshing;
+    },
+
     /**
      * Make API request
      */
-    async request(method, endpoint, data = null) {
+    async request(method, endpoint, data = null, _retry = false) {
         const options = {
             method,
             headers: {
@@ -14,7 +50,6 @@ const API = {
             }
         };
 
-        // Add authentication token if available
         const token = localStorage.getItem('authToken');
         if (token) {
             options.headers['Authorization'] = `Bearer ${token}`;
@@ -36,9 +71,13 @@ const API = {
         }
 
         if (!response.ok) {
-            // If unauthorized, redirect to login
-            if (response.status === 401) {
+            if (response.status === 401 && !_retry) {
+                const refreshed = await this.tryRefresh();
+                if (refreshed) {
+                    return this.request(method, endpoint, data, true);
+                }
                 localStorage.removeItem('authToken');
+                localStorage.removeItem('refreshToken');
                 window.location.href = '/login.html';
                 return;
             }
@@ -166,6 +205,20 @@ const API = {
         create: (data) => API.request('POST', '/auth/users', data),
         update: (id, data) => API.request('PUT', `/auth/users/${id}`, data),
         delete: (id) => API.request('DELETE', `/auth/users/${id}`)
+    },
+
+    // Auth extras
+    auth: {
+        login: (username, password, rememberMe = false) =>
+            API.request('POST', '/auth/login', { username, password, rememberMe }),
+        logout: () => {
+            const refreshToken = localStorage.getItem('refreshToken');
+            return API.request('POST', '/auth/logout', { refreshToken });
+        },
+        devices: {
+            getAll: () => API.request('GET', '/auth/devices'),
+            revoke: (id) => API.request('DELETE', `/auth/devices/${id}`)
+        }
     }
 };
 

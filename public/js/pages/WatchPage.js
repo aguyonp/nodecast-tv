@@ -65,6 +65,11 @@ class WatchPage {
         this.captionsMenu = document.getElementById('watch-captions-menu');
         this.captionsList = document.getElementById('watch-captions-list');
 
+        // Audio tracks
+        this.audioTrackBtn = document.getElementById('watch-audio-btn');
+        this.audioTrackMenu = document.getElementById('watch-audio-menu');
+        this.audioTrackList = document.getElementById('watch-audio-list');
+
         // Transcode Status
         this.transcodeStatusEx = document.getElementById('watch-transcode-status');
         this.qualityBadgeEl = document.getElementById('watch-quality-badge');
@@ -79,6 +84,10 @@ class WatchPage {
         this.isFavorite = false;
         this.returnPage = null;
         this.captionsMenuOpen = false;
+        this.audioTrackMenuOpen = false;
+        this.currentAudioTrackIndex = 0;
+        this.availableAudioTracks = [];
+        this.isSeeking = false;
 
         // Overlay timer
         this.overlayTimeout = null;
@@ -229,6 +238,18 @@ class WatchPage {
             }
         });
 
+        // Audio track toggle
+        this.audioTrackBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.toggleAudioTrackMenu();
+        });
+
+        document.addEventListener('click', (e) => {
+            if (this.audioTrackMenuOpen && !this.audioTrackMenu?.contains(e.target) && e.target !== this.audioTrackBtn) {
+                this.closeAudioTrackMenu();
+            }
+        });
+
         // Hide scroll hint after scrolling
         const watchPage = document.getElementById('page-watch');
         watchPage?.addEventListener('scroll', () => {
@@ -329,12 +350,14 @@ class WatchPage {
     async startTranscodeSession(url, options = {}) {
         try {
             console.log('[WatchPage] Starting HLS transcode session...', options);
+            this.lastTranscodeOptions = options; // Store for seek restart
             const res = await fetch('/api/transcode/session', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     url,
-                    seekOffset: this.resumeTime, // Pass resume point to backend
+                    seekOffset: this.resumeTime,
+                    audioTrackIndex: this.currentAudioTrackIndex,
                     ...options
                 })
             });
@@ -344,7 +367,6 @@ class WatchPage {
             return session.playlistUrl;
         } catch (err) {
             console.error('[WatchPage] Session start failed:', err);
-            // Fallback to direct transcode if session fails
             return `/api/transcode?url=${encodeURIComponent(url)}`;
         }
     }
@@ -410,8 +432,11 @@ class WatchPage {
     }
 
     async loadVideo(url) {
-        // Store the URL for copy functionality
         this.currentUrl = url;
+        this.currentAudioTrackIndex = 0;
+        this.availableAudioTracks = [];
+        this.lastTranscodeOptions = null;
+        this.audioTrackBtn?.classList.add('hidden');
 
         // Stop any existing playback
         this.stop();
@@ -431,6 +456,40 @@ class WatchPage {
         const looksLikeHls = url.includes('.m3u8') || url.includes('m3u8');
         const isRawTs = url.includes('.ts') && !url.includes('.m3u8');
         const isDirectVideo = url.includes('.mp4') || url.includes('.mkv') || url.includes('.avi');
+
+        // Apply per-content-type playback mode override
+        const contentTypeKey = this.contentType === 'movie' ? 'playbackModeMovies'
+            : this.contentType === 'series' ? 'playbackModeSeries'
+            : 'playbackModeLive';
+        const perTypeMode = settings[contentTypeKey] || 'auto';
+
+        if (perTypeMode === 'direct') {
+            this.updateTranscodeStatus('direct', 'Direct Play');
+            if (looksLikeHls && typeof Hls !== 'undefined' && Hls.isSupported()) {
+                this.playHls(url);
+            } else {
+                this.video.src = url;
+                this.video.play().catch(e => { if (e.name !== 'AbortError') console.error(e); });
+            }
+            this.setVolumeFromStorage();
+            return;
+        }
+
+        if (perTypeMode === 'transcode') {
+            this.updateTranscodeStatus('transcoding', 'Transcoding (Force)');
+            const playlistUrl = await this.startTranscodeSession(url, { videoMode: 'encode', seekOffset: this.resumeTime });
+            this.playHls(playlistUrl);
+            this.setVolumeFromStorage();
+            return;
+        }
+
+        if (perTypeMode === 'remux') {
+            this.updateTranscodeStatus('remuxing', 'Remux (Force)');
+            this.video.src = `/api/remux?url=${encodeURIComponent(url)}`;
+            this.video.play().catch(e => { if (e.name !== 'AbortError') console.error(e); });
+            this.setVolumeFromStorage();
+            return;
+        }
 
         // Priority 0: Auto Transcode (Smart) - probe first, then decide
         if (settings.autoTranscode) {
@@ -581,12 +640,23 @@ class WatchPage {
         // Listen for subtitle track updates
         this.hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (event, data) => {
             console.log('[WatchPage] Subtitle tracks updated:', data.subtitleTracks);
-            // Wait a moment for native text tracks to populate
             setTimeout(() => this.updateCaptionsTracks(), 100);
         });
 
         this.hls.on(Hls.Events.SUBTITLE_TRACK_SWITCH, (event, data) => {
             console.log('[WatchPage] Subtitle track switched:', data);
+        });
+
+        // Audio track detection
+        this.hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (event, data) => {
+            this.availableAudioTracks = data.audioTracks || [];
+            console.log('[WatchPage] Audio tracks:', this.availableAudioTracks);
+            this.updateAudioTrackUI();
+        });
+
+        this.hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, (event, data) => {
+            this.currentAudioTrackIndex = data.id;
+            this.updateAudioTrackUI();
         });
 
         this.hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -661,8 +731,56 @@ class WatchPage {
     }
 
     seek(percent) {
-        if (this.video && this.video.duration) {
+        if (!this.video) return;
+
+        // For transcoded HLS sessions: restart the session at the new offset
+        if (this.currentSessionId && this.currentUrl) {
+            const duration = this.video.duration;
+            if (!isFinite(duration) || duration <= 0) return;
+            const targetSeconds = Math.floor((percent / 100) * duration);
+            this.seekTranscodeSession(targetSeconds);
+            return;
+        }
+
+        if (this.video.duration) {
             this.video.currentTime = (percent / 100) * this.video.duration;
+        }
+    }
+
+    async seekTranscodeSession(targetSeconds) {
+        if (this.isSeeking) return;
+        this.isSeeking = true;
+        this.showLoading();
+
+        const url = this.currentUrl;
+        const lastOptions = this.lastTranscodeOptions || {};
+
+        await this.stopTranscodeSession();
+
+        try {
+            const res = await fetch('/api/transcode/session', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    url,
+                    seekOffset: targetSeconds,
+                    audioTrackIndex: this.currentAudioTrackIndex,
+                    ...lastOptions
+                })
+            });
+            if (!res.ok) throw new Error('Failed to restart session');
+            const session = await res.json();
+            this.currentSessionId = session.sessionId;
+
+            if (this.hls) {
+                this.hls.loadSource(session.playlistUrl);
+            } else {
+                this.playHls(session.playlistUrl);
+            }
+        } catch (err) {
+            console.error('[WatchPage] Seek failed:', err);
+        } finally {
+            this.isSeeking = false;
         }
     }
 
@@ -955,6 +1073,60 @@ class WatchPage {
         // Update UI
         this.updateCaptionsTracks();
         this.closeCaptionsMenu();
+    }
+
+    // === Audio Tracks ===
+
+    updateAudioTrackUI() {
+        const tracks = this.availableAudioTracks;
+        if (this.audioTrackBtn) {
+            this.audioTrackBtn.classList.toggle('hidden', tracks.length < 2);
+        }
+        if (!this.audioTrackList) return;
+
+        let html = '';
+        tracks.forEach((track, idx) => {
+            const label = track.name || track.lang || `Audio ${idx + 1}`;
+            const isActive = (this.hls ? this.hls.audioTrack : 0) === idx;
+            html += `<button class="captions-option${isActive ? ' active' : ''}" data-index="${idx}">${label}</button>`;
+        });
+        this.audioTrackList.innerHTML = html;
+
+        this.audioTrackList.querySelectorAll('.captions-option').forEach(btn => {
+            btn.addEventListener('click', () => this.selectAudioTrack(parseInt(btn.dataset.index)));
+        });
+    }
+
+    toggleAudioTrackMenu() {
+        if (this.audioTrackMenuOpen) {
+            this.closeAudioTrackMenu();
+        } else {
+            this.updateAudioTrackUI();
+            this.audioTrackMenu?.classList.remove('hidden');
+            this.audioTrackMenuOpen = true;
+        }
+    }
+
+    closeAudioTrackMenu() {
+        this.audioTrackMenu?.classList.add('hidden');
+        this.audioTrackMenuOpen = false;
+    }
+
+    async selectAudioTrack(index) {
+        this.closeAudioTrackMenu();
+
+        if (this.currentSessionId) {
+            // Transcoded: restart session with new audio track
+            this.currentAudioTrackIndex = index;
+            const duration = this.video?.duration;
+            const currentTime = this.video?.currentTime || 0;
+            const percent = (isFinite(duration) && duration > 0) ? (currentTime / duration) * 100 : 0;
+            await this.seekTranscodeSession(Math.floor(currentTime));
+        } else if (this.hls && index < this.availableAudioTracks.length) {
+            // Direct HLS: switch in-place
+            this.currentAudioTrackIndex = index;
+            this.hls.audioTrack = index;
+        }
     }
 
     // === Overlay Auto-Hide ===

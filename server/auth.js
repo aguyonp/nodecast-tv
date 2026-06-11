@@ -1,18 +1,13 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
 const passport = require('passport');
 const { Strategy: JwtStrategy, ExtractJwt } = require('passport-jwt');
 const { Strategy: LocalStrategy } = require('passport-local');
 
-/**
- * Authentication and Authorization Module
- * Handles user authentication, session management, and role-based access control
- * Using Passport.js with JWT tokens
- */
-
-// JWT Secret - In production, use environment variable
 const JWT_SECRET = process.env.JWT_SECRET || 'nodecast-tv-secret-key-change-in-production';
-const JWT_EXPIRY = '24h';
+const JWT_EXPIRY = '1h';
+const REFRESH_TOKEN_EXPIRY_DAYS = 30;
 
 /**
  * Hash password using bcrypt
@@ -53,6 +48,20 @@ function verifyToken(token) {
     } catch (err) {
         return null;
     }
+}
+
+/**
+ * Generate a random opaque refresh token (hex string)
+ */
+function generateRefreshToken() {
+    return crypto.randomBytes(40).toString('hex');
+}
+
+/**
+ * Hash a refresh token for storage (SHA-256, no salt needed — tokens are random)
+ */
+function hashRefreshToken(token) {
+    return crypto.createHash('sha256').update(token).digest('hex');
 }
 
 /**
@@ -258,6 +267,9 @@ module.exports = {
     verifyPassword,
     generateToken,
     verifyToken,
+    generateRefreshToken,
+    hashRefreshToken,
+    REFRESH_TOKEN_EXPIRY_DAYS,
     configureLocalStrategy,
     configureJwtStrategy,
     configureSessionSerialization,

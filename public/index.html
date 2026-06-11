@@ -398,6 +398,7 @@
             <button class="tab" data-tab="player">Player</button>
             <button class="tab" data-tab="transcode">Transcoding</button>
             <button class="tab" data-tab="content">Manage Content</button>
+            <button class="tab" data-tab="account">My Account</button>
             <button class="tab" data-tab="users" id="users-tab" style="display:none;">Users</button>
           </div>
 
@@ -509,6 +510,52 @@
                   <span class="setting-label">Auto-play Next Episode</span>
                   <span class="setting-hint">Automatically play the next episode when one ends</span>
                 </div>
+              </div>
+            </div>
+
+            <div class="settings-section">
+              <h3>TV Mode</h3>
+              <div class="setting-item">
+                <label class="setting-toggle">
+                  <input type="checkbox" id="setting-tv-mode">
+                  <span class="toggle-slider"></span>
+                </label>
+                <div class="setting-info">
+                  <span class="setting-label">Enable TV Mode</span>
+                  <span class="setting-hint">Larger text, bigger buttons, and D-pad navigation — optimized for Smart TV browsers</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-section">
+              <h3>Playback Mode per Content Type</h3>
+              <p class="hint">Override the global Auto Transcode setting for each content type.</p>
+              <div class="setting-item">
+                <label for="setting-playback-live">Live TV</label>
+                <select id="setting-playback-live" class="source-select" style="width:auto;min-width:180px;">
+                  <option value="auto">Auto (Smart Probe)</option>
+                  <option value="direct">Direct Play</option>
+                  <option value="transcode">Force Transcode</option>
+                  <option value="remux">Force Remux</option>
+                </select>
+              </div>
+              <div class="setting-item">
+                <label for="setting-playback-movies">Movies</label>
+                <select id="setting-playback-movies" class="source-select" style="width:auto;min-width:180px;">
+                  <option value="auto">Auto (Smart Probe)</option>
+                  <option value="direct">Direct Play</option>
+                  <option value="transcode">Force Transcode</option>
+                  <option value="remux">Force Remux</option>
+                </select>
+              </div>
+              <div class="setting-item">
+                <label for="setting-playback-series">Series</label>
+                <select id="setting-playback-series" class="source-select" style="width:auto;min-width:180px;">
+                  <option value="auto">Auto (Smart Probe)</option>
+                  <option value="direct">Direct Play</option>
+                  <option value="transcode">Force Transcode</option>
+                  <option value="remux">Force Remux</option>
+                </select>
               </div>
             </div>
 
@@ -762,6 +809,17 @@
             </div>
           </div>
 
+          <!-- My Account Tab -->
+          <div id="tab-account" class="tab-content">
+            <div class="settings-section">
+              <h3>Connected Devices</h3>
+              <p class="hint">Sessions created with "Keep me signed in". Revoke any device to force re-login.</p>
+              <div id="devices-list" class="user-list-container">
+                <p class="hint">Loading devices...</p>
+              </div>
+            </div>
+          </div>
+
           <!-- Users Tab (Admin Only) -->
           <div id="tab-users" class="tab-content">
             <div class="settings-section">
@@ -905,6 +963,18 @@
                     <div class="captions-menu-list" id="watch-captions-list">
                       <button class="captions-option active" data-index="-1">Off</button>
                     </div>
+                  </div>
+                </div>
+                <!-- Audio Track Button -->
+                <div class="watch-captions-wrapper">
+                  <button class="watch-btn hidden" id="watch-audio-btn" title="Audio Language">
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="icon">
+                      <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
+                    </svg>
+                  </button>
+                  <div class="watch-captions-menu hidden" id="watch-audio-menu">
+                    <div class="captions-menu-title">Audio</div>
+                    <div class="captions-menu-list" id="watch-audio-list"></div>
                   </div>
                 </div>
                 <button class="watch-btn" id="watch-pip" title="Picture-in-Picture">

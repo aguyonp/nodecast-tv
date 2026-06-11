@@ -77,6 +77,43 @@ class SettingsPage {
             this.app.player.saveSettings();
         });
 
+        // TV Mode toggle
+        const tvModeToggle = document.getElementById('setting-tv-mode');
+        if (tvModeToggle) {
+            API.settings.get().then(s => {
+                tvModeToggle.checked = !!s.tvMode;
+            }).catch(() => {});
+            tvModeToggle.addEventListener('change', () => {
+                this.app.player.settings.tvMode = tvModeToggle.checked;
+                this.app.player.saveSettings();
+                document.body.classList.toggle('tv-mode', tvModeToggle.checked);
+            });
+        }
+
+        // Per-content-type playback mode
+        const playbackLiveSelect = document.getElementById('setting-playback-live');
+        const playbackMoviesSelect = document.getElementById('setting-playback-movies');
+        const playbackSeriesSelect = document.getElementById('setting-playback-series');
+        if (playbackLiveSelect || playbackMoviesSelect || playbackSeriesSelect) {
+            API.settings.get().then(s => {
+                if (playbackLiveSelect) playbackLiveSelect.value = s.playbackModeLive || 'auto';
+                if (playbackMoviesSelect) playbackMoviesSelect.value = s.playbackModeMovies || 'auto';
+                if (playbackSeriesSelect) playbackSeriesSelect.value = s.playbackModeSeries || 'auto';
+            }).catch(() => {});
+            playbackLiveSelect?.addEventListener('change', () => {
+                this.app.player.settings.playbackModeLive = playbackLiveSelect.value;
+                this.app.player.saveSettings();
+            });
+            playbackMoviesSelect?.addEventListener('change', () => {
+                this.app.player.settings.playbackModeMovies = playbackMoviesSelect.value;
+                this.app.player.saveSettings();
+            });
+            playbackSeriesSelect?.addEventListener('change', () => {
+                this.app.player.settings.playbackModeSeries = playbackSeriesSelect.value;
+                this.app.player.saveSettings();
+            });
+        }
+
         // EPG refresh interval
         const epgRefreshSelect = document.getElementById('epg-refresh-interval');
         if (epgRefreshSelect && this.app.player?.settings) {
@@ -532,6 +569,46 @@ class SettingsPage {
         if (tabName === 'transcode') {
             this.loadHardwareInfo();
         }
+
+        // Load devices when switching to account tab
+        if (tabName === 'account') {
+            this.loadDevices();
+        }
+    }
+
+    async loadDevices() {
+        const container = document.getElementById('devices-list');
+        if (!container) return;
+        container.innerHTML = '<p class="hint">Loading...</p>';
+        try {
+            const devices = await API.auth.devices.getAll();
+            if (!devices.length) {
+                container.innerHTML = '<p class="hint">No persistent sessions. Use "Keep me signed in" on login to create one.</p>';
+                return;
+            }
+            const rows = devices.map(d => {
+                const icon = d.deviceType === 'tv' ? '📺' : d.deviceType === 'mobile' ? '📱' : '🖥️';
+                const last = new Date(d.lastUsedAt).toLocaleString();
+                return `<div class="setting-item" style="justify-content:space-between;">
+                    <div>
+                        <span style="font-size:18px;margin-right:8px;">${icon}</span>
+                        <strong>${d.deviceName}</strong>
+                        <span class="setting-hint" style="margin-left:8px;">${d.ipAddress || ''} — last used ${last}</span>
+                    </div>
+                    <button class="btn btn-danger btn-sm" data-device-id="${d.id}">Revoke</button>
+                </div>`;
+            }).join('');
+            container.innerHTML = rows;
+            container.querySelectorAll('[data-device-id]').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    if (!confirm('Revoke this session?')) return;
+                    await API.auth.devices.revoke(btn.dataset.deviceId);
+                    this.loadDevices();
+                });
+            });
+        } catch (err) {
+            container.innerHTML = `<p class="hint">Error loading devices: ${err.message}</p>`;
+        }
     }
 
     async show() {
@@ -588,6 +665,16 @@ class SettingsPage {
                 }
             }
             if (userAgentCustomInput) userAgentCustomInput.value = s.userAgentCustom || '';
+
+            // TV mode + per-type playback (read from server to stay in sync)
+            const tvModeToggle = document.getElementById('setting-tv-mode');
+            if (tvModeToggle) tvModeToggle.checked = !!s.tvMode;
+            const plLive = document.getElementById('setting-playback-live');
+            const plMovies = document.getElementById('setting-playback-movies');
+            const plSeries = document.getElementById('setting-playback-series');
+            if (plLive) plLive.value = s.playbackModeLive || 'auto';
+            if (plMovies) plMovies.value = s.playbackModeMovies || 'auto';
+            if (plSeries) plSeries.value = s.playbackModeSeries || 'auto';
         }
 
         // Update EPG last refreshed display

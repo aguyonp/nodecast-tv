@@ -165,27 +165,41 @@ class App {
     }
 
     async checkAuth() {
-        const token = localStorage.getItem('authToken');
+        let token = localStorage.getItem('authToken');
 
         if (!token) {
-            // No token, redirect to login (replace to avoid back button issues)
-            window.location.replace('/login.html');
-            return;
+            // Try refresh token before redirecting
+            const refreshed = await API.tryRefresh();
+            if (!refreshed) {
+                window.location.replace('/login.html');
+                return;
+            }
+            token = localStorage.getItem('authToken');
         }
 
         try {
-            // Verify token with server
             const response = await fetch('/api/auth/me', {
-                headers: {
-                    'Authorization': `Bearer ${token}`
-                }
+                headers: { 'Authorization': `Bearer ${token}` }
             });
 
             if (!response.ok) {
-                throw new Error('Invalid token');
+                // Token might be expired, try refresh
+                const refreshed = await API.tryRefresh();
+                if (!refreshed) {
+                    throw new Error('Invalid token');
+                }
+                const newToken = localStorage.getItem('authToken');
+                const retry = await fetch('/api/auth/me', {
+                    headers: { 'Authorization': `Bearer ${newToken}` }
+                });
+                if (!retry.ok) throw new Error('Invalid token');
+                this.currentUser = await retry.json();
+            } else {
+                this.currentUser = await response.json();
             }
 
-            this.currentUser = await response.json();
+            // Apply TV mode from settings
+            this.applyTvMode();
 
             // Hide settings for viewers
             if (this.currentUser.role === 'viewer') {
@@ -201,8 +215,23 @@ class App {
         } catch (err) {
             console.error('Authentication error:', err);
             localStorage.removeItem('authToken');
+            localStorage.removeItem('refreshToken');
             window.location.replace('/login.html');
         }
+    }
+
+    applyTvMode() {
+        try {
+            const settings = JSON.parse(localStorage.getItem('nodecast_settings_cache') || '{}');
+            if (settings.tvMode) {
+                document.body.classList.add('tv-mode');
+            }
+        } catch { /* ignore */ }
+        // Load from server async and apply
+        API.settings.get().then(s => {
+            document.body.classList.toggle('tv-mode', !!s.tvMode);
+            localStorage.setItem('nodecast_settings_cache', JSON.stringify(s));
+        }).catch(() => {});
     }
 
     addLogoutButton() {
@@ -222,18 +251,17 @@ class App {
 
         logoutLink.addEventListener('click', async (e) => {
             e.preventDefault();
-
             const token = localStorage.getItem('authToken');
+            const refreshToken = localStorage.getItem('refreshToken');
             if (token) {
                 await fetch('/api/auth/logout', {
                     method: 'POST',
-                    headers: {
-                        'Authorization': `Bearer ${token}`
-                    }
-                });
+                    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ refreshToken })
+                }).catch(() => {});
             }
-
             localStorage.removeItem('authToken');
+            localStorage.removeItem('refreshToken');
             window.location.replace('/login.html');
         });
 
